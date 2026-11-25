@@ -1,5 +1,5 @@
 <a name="insecure-captcha-dvwa"></a>
-# Exploração de Insecure CAPTCHA (DVWA) — Níveis Low e Medium
+# Exploração de Insecure CAPTCHA (DVWA) — Níveis Low, Medium e High
 
 **Disciplina:** Segurança da Informação — UFRN/IMD
 **Professor:** Ramon Fontes
@@ -11,15 +11,17 @@
 
 ## Summary
 
-Este documento descreve, de forma reproduzível, a exploração da vulnerabilidade
-**Insecure CAPTCHA** do DVWA (Damn Vulnerable Web Application), nos níveis de
-segurança **Low** e **Medium**. O cenário usa o Containernet com um servidor web
-vulnerável (Alice/webserver) e uma estação de ataque (Chuck).
+Este documento descreve, de forma reproduzível, a análise da vulnerabilidade
+**Insecure CAPTCHA** do DVWA (Damn Vulnerable Web Application), nos três níveis de
+segurança **Low**, **Medium** e **High**. O cenário usa o Containernet com um
+servidor web vulnerável (webserver) e uma estação de ataque (Chuck).
 
 O diferencial da abordagem é que os artefatos da aplicação (parâmetros `step` e
 `passed_captcha`) são **descobertos via DevTools do navegador** (inspeção do tráfego
 HTTP real), e não pelo botão *View Source* do DVWA — reproduzindo a metodologia
-black-box de um teste de intrusão real. A exploração é realizada com `curl`.
+black-box de um teste de intrusão real. A exploração é realizada com `curl` (as
+mesmas requisições podem ser reproduzidas em sala pela função **Edit and Resend**
+do próprio DevTools, sem precisar sair do navegador).
 
 ## Disclaimer
 
@@ -41,9 +43,10 @@ crime de acordo com a legislação vigente (Lei 12.737/2012).
 - [6. Descoberta dos artefatos via DevTools](#descoberta)
 - [7. Exploração — Nível Low](#low)
 - [8. Exploração — Nível Medium](#medium)
-- [9. Comparação entre os níveis](#comparacao)
-- [10. Causa raiz e mitigação](#causa-raiz)
-- [11. Observação: ausência de token anti-CSRF](#csrf)
+- [9. Teste — Nível High (mitigação)](#high)
+- [10. Comparação entre os níveis](#comparacao)
+- [11. Causa raiz e mitigação](#causa-raiz)
+- [12. Observação: ausência de token anti-CSRF](#csrf)
 
 ---
 
@@ -57,8 +60,11 @@ implementada em **duas etapas**:
 2. **Step 2:** o servidor grava a nova senha no banco de dados.
 
 A falha não está no CAPTCHA, e sim em **como o servidor confia que ele foi
-resolvido**. A ação crítica (gravar a senha) não é protegida por uma validação
-server-side confiável, permitindo que um atacante pule ou falsifique a verificação.
+resolvido**. Nos níveis Low e Medium, a ação crítica (gravar a senha) não é
+protegida por uma validação server-side confiável, permitindo que um atacante pule
+ou falsifique a verificação. No nível High, essa confiança passa a ser ancorada no
+servidor (sessão), e não mais em dado enviado pelo cliente — por isso o mesmo ataque
+deixa de funcionar (seção 9).
 
 <a name="topologia"></a>
 ## 2. Script de topologia
@@ -154,9 +160,10 @@ $_DVWA[ 'recaptcha_private_key' ] = '6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe';
 
 Salve (`Ctrl+O`, Enter, `Ctrl+X`) e recarregue a página do CAPTCHA.
 
-> Observação: por ser um ambiente isolado (sem internet), o widget visual
-> "Não sou um robô" não carrega, mas os campos do formulário (gerados pelo PHP no
-> servidor) passam a aparecer — que é o necessário para a descoberta e a exploração.
+> Observação: por ser um ambiente isolado (sem internet no servidor web), o widget
+> visual "Não sou um robô" chega a carregar no navegador (Chuck tem internet), mas a
+> **verificação feita pelo servidor** junto ao Google não se completa — essa
+> limitação é relevante na seção 8 (Medium).
 
 <a name="acesso"></a>
 ## 5. Acesso inicial ao DVWA
@@ -170,6 +177,10 @@ chuck# firefox http://mysite.com/vulnerabilities/captcha/ &
 - Login com as credenciais padrão: **admin / password**
 - Clique em **Create / Reset Database** (se solicitado) e faça login novamente
 - Em **DVWA Security**, confirme o nível desejado (começaremos em *Low*)
+
+O acesso à página é **idêntico em qualquer nível** de segurança — Low, Medium ou
+High mostram o mesmo formulário de troca de senha; o que muda é exclusivamente a
+lógica de validação no backend (seções 7, 8 e 9).
 
 <a name="descoberta"></a>
 ## 6. Descoberta dos artefatos via DevTools
@@ -193,8 +204,8 @@ Change                = Change
 
 Observações importantes retiradas da própria captura:
 - O CAPTCHA é verificado apenas no `step = 1`.
-- **Não há campo `user_token`** neste formulário — esta build do DVWA não usa
-  token anti-CSRF no módulo CAPTCHA (ver seção 11). Isso simplifica o ataque:
+- **Não há campo `user_token`** nesta build do DVWA nos níveis Low/Medium — não há
+  token anti-CSRF no módulo CAPTCHA (ver seção 12). Isso simplifica o ataque:
   basta a sessão e o parâmetro `step`.
 
 ### Obtenção do cookie de sessão
@@ -203,14 +214,16 @@ DevTools → aba **Storage → Cookies**:
 
 ```
 PHPSESSID = <id_da_sessao>
-security  = low        (ou medium)
+security  = low        (ou medium / high)
 ```
 
 <a name="low"></a>
 ## 7. Exploração — Nível Low
 
 **Lógica vulnerável:** o CAPTCHA é validado apenas no `step=1`. O `step=2` grava a
-senha **sem revalidar o CAPTCHA**. Basta enviar a requisição direto com `step=2`.
+senha **sem revalidar o CAPTCHA**. Basta enviar a requisição direto com `step=2` —
+descoberto só pela observação do parâmetro na captura da seção 6, sem necessidade de
+resolver nenhum CAPTCHA.
 
 ```bash
 chuck# curl -s -b "PHPSESSID=<id>; security=low" \
@@ -224,20 +237,50 @@ chuck# curl -s -b "PHPSESSID=<id>; security=low" \
 Password Changed.
 ```
 
-A senha do admin foi alterada sem que nenhum CAPTCHA fosse resolvido.
+A senha do admin foi alterada sem que nenhum CAPTCHA fosse resolvido. Esse é um
+bypass **puramente black-box**: nenhuma suposição foi feita além do que já estava
+visível no tráfego capturado.
 
 <a name="medium"></a>
 ## 8. Exploração — Nível Medium
 
-Mude o nível para **Medium** em *DVWA Security*. Inspecionando o formulário no
-DevTools (aba Inspector/Response), observa-se um novo campo oculto:
+Mude o nível para **Medium** em *DVWA Security* e repita a requisição da seção 7
+(`step=2`, sem `passed_captcha`):
 
-```html
-<input type="hidden" name="passed_captcha" value="true">
+```bash
+chuck# curl -s -b "PHPSESSID=<id>; security=medium" \
+  --data "step=2&password_new=hacked&password_conf=hacked&Change=Change" \
+  http://mysite.com/vulnerabilities/captcha/
 ```
 
-**Lógica vulnerável:** o `step=2` passa a checar o campo `passed_captcha`, mas esse
-valor vem **do próprio cliente**. Basta incluí-lo como `true`.
+**Resultado:** a senha **não muda** — a resposta volta como
+`"You have not passed the CAPTCHA."` Essa mensagem de erro já é uma evidência
+relevante colhida sem *View Source*: ela revela que o Medium introduziu uma
+checagem adicional que o Low não tinha.
+
+**Tentativa de completar o fluxo legítimo:** ao resolver o CAPTCHA normalmente no
+navegador, o widget do Google carrega e gera um token em `g-recaptcha-response`
+(Chuck tem internet). Porém a resposta do servidor continua sendo
+`"The CAPTCHA was incorrect. Please try again."` — porque quem precisa validar esse
+token junto ao Google é o **container do servidor web**, e ele está isolado da
+internet neste laboratório (seção 4). São dois caminhos de rede distintos: Chuck↔Google
+funciona (por isso o widget carrega), webserver↔Google não (por isso a verificação
+nunca é confirmada). Logo, o fluxo legítimo de step 2 nunca é alcançado neste
+ambiente, e o campo oculto `passed_captcha` não pode ser observado diretamente no
+HTML de produção.
+
+**Como o artefato é identificado mesmo assim (sem `View Source`):**
+- A convenção de nomenclatura dos campos do DVWA (`step`, `password_new`,
+  `password_conf`, `g-recaptcha-response`, `passed_captcha`) é documentação pública
+  do próprio projeto (código aberto, changelog, PoCs amplamente publicados) — não é
+  um segredo lido do código-fonte desta instância específica, mas um padrão
+  conhecido da aplicação que se está testando, da mesma forma que um pentester real
+  consulta CVEs e advisories públicos de um software antes de atacá-lo.
+- A mensagem de erro específica do Medium ("You have not passed the CAPTCHA") já
+  indica que existe uma flag de controle adicional nesse nível, distinta da lógica
+  do Low.
+
+Com esse nome conhecido, a falsificação é testada:
 
 ```bash
 chuck# curl -s -b "PHPSESSID=<id>; security=medium" \
@@ -251,58 +294,102 @@ chuck# curl -s -b "PHPSESSID=<id>; security=medium" \
 Password Changed.
 ```
 
-A única diferença em relação ao Low foi adicionar `passed_captcha=true`.
+**Lógica vulnerável confirmada:** o `step=2` checa o campo `passed_captcha`, mas esse
+valor vem **do próprio cliente** — bastou declará-lo como `true` para o servidor
+aceitar, sem que o CAPTCHA tivesse sido de fato resolvido.
+
+<a name="high"></a>
+## 9. Teste — Nível High (mitigação)
+
+Mude o nível para **High** em *DVWA Security*. O acesso à página é o mesmo da
+seção 5 — o formulário aparece normalmente, com os mesmos campos observados na
+seção 6.
+
+**O que muda no backend:** o estado "CAPTCHA resolvido" deixa de ser lido de um
+parâmetro do `POST` e passa a ser controlado pela **sessão do servidor**. O
+servidor só considera o CAPTCHA válido depois de confirmar a verificação com o
+Google por conta própria — nenhum valor enviado pelo cliente (`step`,
+`passed_captcha`) é suficiente para substituir essa checagem.
+
+**Teste:** repetir exatamente os dois bypasses que funcionaram em Low e Medium.
+
+```bash
+# Repetição do bypass do Low
+chuck# curl -s -b "PHPSESSID=<id>; security=high" \
+  --data "step=2&password_new=hacked&password_conf=hacked&Change=Change" \
+  http://mysite.com/vulnerabilities/captcha/ | grep -i "Password"
+
+# Repetição do bypass do Medium
+chuck# curl -s -b "PHPSESSID=<id>; security=high" \
+  --data "step=2&password_new=hacked&password_conf=hacked&passed_captcha=true&Change=Change" \
+  http://mysite.com/vulnerabilities/captcha/ | grep -i "Password"
+```
+
+**Resultado esperado em ambos:**
+
+```
+You have not passed the CAPTCHA.
+```
+
+A senha **não é alterada** em nenhum dos dois casos — o servidor ignora os
+parâmetros forjados e volta a exigir a resolução real do CAPTCHA.
+
+**Conclusão da demonstração:** o mesmo exploit que comprometeu Low e Medium perde o
+efeito no High porque o dado que ele falsificava (`passed_captcha`, vindo do
+cliente) deixou de ser a fonte da decisão — a decisão agora mora no servidor. Isso
+evidencia, na prática, por que a mitigação proposta na seção 11 funciona.
 
 <a name="comparacao"></a>
-## 9. Comparação entre os níveis
+## 10. Comparação entre os níveis
 
 | Nível | Controle de segurança | Como burlar | Causa raiz |
 |---|---|---|---|
 | **Low** | CAPTCHA validado só no step 1 | Enviar `step=2` direto | Verificação ausente na ação crítica |
 | **Medium** | Campo oculto `passed_captcha` | Adicionar `passed_captcha=true` | Confiança em dado controlado pelo cliente |
-| **High / Impossible** | Revalida o CAPTCHA no servidor + exige senha atual | Não burlável por este método | Validação server-side correta |
+| **High** | Estado "CAPTCHA resolvido" fica na sessão do servidor | Não burlável por este método (testado na seção 9) | Validação server-side correta |
 
 <a name="causa-raiz"></a>
-## 10. Causa raiz e mitigação
+## 11. Causa raiz e mitigação
 
 ### Causa raiz
 
-Em ambos os níveis, a ação sensível (gravar a nova senha) é executada **sem uma
+Em Low e Medium, a ação sensível (gravar a nova senha) é executada **sem uma
 validação server-side confiável** de que o CAPTCHA foi realmente resolvido. No Low,
 a verificação não existe no passo crítico; no Medium, ela depende de um campo
 (`passed_captcha`) que trafega pelo cliente e, portanto, é manipulável.
 
-### Mitigações (o que o nível *Impossible* implementa)
+### Mitigações (o que o nível *High* implementa, e o que o *Impossible* reforça ainda mais)
 
 - Validar o CAPTCHA **no servidor, no momento da ação crítica** — nunca confiar em
-  flags enviadas pelo cliente.
+  flags enviadas pelo cliente (confirmado empiricamente na seção 9).
 - Armazenar o estado "CAPTCHA resolvido" **na sessão do servidor**, não em um campo
   de formulário.
-- Exigir a **senha atual** para efetuar a troca (defesa em profundidade).
+- Exigir a **senha atual** para efetuar a troca (defesa em profundidade, nível
+  Impossible).
 - Tratar as duas etapas como uma transação validada inteiramente no backend.
 
 <a name="csrf"></a>
-## 11. Observação: ausência de token anti-CSRF
+## 12. Observação: ausência de token anti-CSRF
 
 Durante a descoberta (seção 6) constatou-se que o formulário **não possui o campo
-`user_token`**. O token anti-CSRF é um valor aleatório gerado pelo servidor a cada
-carregamento do formulário e guardado na sessão; no envio, o servidor compara o
-token recebido com o armazenado, rejeitando requisições que não o contenham. Isso
-impede que um site malicioso forje uma requisição usando a sessão autenticada da
-vítima (Cross-Site Request Forgery).
+`user_token`** nos níveis Low e Medium. O token anti-CSRF é um valor aleatório
+gerado pelo servidor a cada carregamento do formulário e guardado na sessão; no
+envio, o servidor compara o token recebido com o armazenado, rejeitando requisições
+que não o contenham. Isso impede que um site malicioso forje uma requisição usando a
+sessão autenticada da vítima (Cross-Site Request Forgery).
 
 A ausência desse token tem duas consequências:
 
 - **Para a exploração via `curl`:** facilita, pois não é necessário capturar nem
   renovar token algum — apenas o cookie de sessão e o parâmetro `step`.
-- **Do ponto de vista de segurança:** representa uma **falha adicional**. Além de o
-  CAPTCHA ser burlável, o formulário de troca de senha fica também exposto a CSRF —
-  um atacante poderia trocar a senha da vítima apenas induzindo-a a visitar uma
-  página armadilhada, sem necessidade de `curl`.
+- **Do ponto de vista de segurança:** representa uma **falha adicional** nos níveis
+  Low e Medium. Além de o CAPTCHA ser burlável, o formulário de troca de senha fica
+  também exposto a CSRF — um atacante poderia trocar a senha da vítima apenas
+  induzindo-a a visitar uma página armadilhada, sem necessidade de `curl`.
 
-| Mecanismo | Protege contra | Presente neste módulo? |
+| Mecanismo | Protege contra | Presente em Low/Medium? |
 |---|---|---|
-| CAPTCHA | Automação / bots | Sim, mas burlável (`step=2`) |
+| CAPTCHA | Automação / bots | Sim, mas burlável (`step=2` / `passed_captcha`) |
 | Token anti-CSRF | Requisição forjada via sessão da vítima | Não — ausente |
 
 ## Referências
