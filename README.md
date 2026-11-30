@@ -2,10 +2,15 @@
 # Exploração de Insecure CAPTCHA (DVWA) — Nível Medium, via Burp Suite
 
 **Disciplina:** Segurança da Informação — UFRN/IMD
+
 **Professor:** Ramon Fontes
+
 **Aluno:** Nathan Martes Passos de Oliveira
-**Atividade:** Exploitation and Post-Exploitation (Capítulo 6) — DVWA
+
+**Atividade:** Exploitation and Post-Exploitation (Capítulo 6) - DVWA
+
 **Imagem do alvo:** `nmpo/xss-attack-fixed:v1` (`ramonfontes/xss_attack` + certificados TLS corrigidos + reCAPTCHA configurado)
+
 **Imagem do atacante:** `nmpo/seguranca-web:v1` (`ramonfontes/seguranca` + Burp Suite Community instalado)
 
 ---
